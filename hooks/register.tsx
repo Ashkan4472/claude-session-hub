@@ -18,6 +18,14 @@ const sessions = atom({ plugin: 'session-hub', key: 'sessions' } as const, [], {
 const selected = atom({ plugin: 'session-hub', key: 'selected' } as const, '', {
   shape: 'selected-1',
 })
+// Rows of the sessions panel; 0 means the default share. Set by dragging the divider.
+const split = atom({ plugin: 'session-hub', key: 'split' } as const, 0, { shape: 'split-1' })
+
+// Vim keys in the pane move along the main element of each row, in the order
+// last drawn; `focused` follows the ring.
+let ring: string[] = []
+let focused = ''
+let paneRows = 30
 
 // Set at session.start; a reload runs session.start again.
 let dir = ''
@@ -117,24 +125,55 @@ async function refresh($: Engine) {
   }
 }
 
-// The title follows the conversation: a short Haiku call after a turn that
-// brought a new prompt. The first prompt's line stands in until it answers.
-async function retitle($: Engine) {
+// After each answered turn one small Haiku call (low effort, short reply)
+// renames the session and, when Claude keeps no todo list of its own, fills
+// and ticks a short checklist from the prompts and the end of the answer.
+const TODO_RULES = `You keep a dashboard entry for a coding session. Reply in plain lines, nothing else:
+line 1: a title of 2 to 6 words for what the session works on now, no quotes, no period.
+then up to 6 lines, one per task the person asked for: "[x] task" if the last answer shows it done, "[ ] task" if not. Keep the wording of existing tasks, tick them when done, add new ones from new requests, drop none.`
+
+async function summarize($: Engine, answer: string) {
   const s = await load($, me)
-  if (!s || s.prompts.length === 0 || s.titledAt === s.prompts.length) return
-  const open = s.items.filter(i => !i.done).map(i => `- ${i.text}`).join('\n')
-  const answer = await $.model.complete({
+  if (!s || s.prompts.length === 0) return
+  const own = s.items.some(i => i.source === 'claude')
+  if (own && s.titledAt === s.prompts.length) return
+  const tasks = s.items.filter(i => i.source === 'auto')
+  if (!own && s.titledAt === s.prompts.length && !tasks.some(i => !i.done)) return
+  const list = (own ? s.items.filter(i => !i.done) : tasks)
+    .map(i => `${i.done ? '[x]' : '[ ]'} ${i.text}`)
+    .join('\n')
+  const r = await $.model.complete({
     model: 'haiku',
-    maxTokens: 24,
-    system:
-      'You name coding sessions for a dashboard. Reply with only a title of 2 to 6 words, no quotes, no trailing period, describing what the session is working on now.',
-    prompt: `Requests in this session, oldest first:\n${s.prompts.map(p => `- ${p}`).join('\n')}${open ? `\n\nOpen tasks:\n${open}` : ''}`,
+    effort: 'low',
+    maxTokens: own ? 24 : 160,
+    system: own
+      ? 'You name coding sessions for a dashboard. Reply with only a title of 2 to 6 words, no quotes, no trailing period, describing what the session is working on now.'
+      : TODO_RULES,
+    prompt: [
+      `Requests, oldest first:\n${s.prompts.map(p => `- ${p}`).join('\n')}`,
+      list && `${own ? 'Open tasks' : 'Tasks so far'}:\n${list}`,
+      !own && answer && `End of the last answer:\n${answer.slice(-600)}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
   })
-  const title = answer.isAnswered ? answer.text.trim().split('\n')[0]?.replace(/^["']|["'.]$/g, '') : ''
+  if (!r.isAnswered) return
+  const [first = '', ...rest] = r.text.trim().split('\n')
+  const title = first.trim().replace(/^["']|["'.]$/g, '')
+  const auto: Item[] = rest
+    .map(l => l.trim().match(/^\[( |x|X)\]\s*(.+)$/))
+    .filter((m): m is RegExpMatchArray => !!m)
+    .slice(0, 6)
+    .map(m => ({ id: `h:${m[2]}`, text: m[2]!.slice(0, 120), done: m[1] !== ' ', source: 'auto' }))
   await patch($, me, x => ({
     ...x,
     title: title ? title.slice(0, 60) : x.title,
     titledAt: s.prompts.length,
+    // Claude's own list wins; a list it wrote meanwhile stays.
+    items:
+      own || x.items.some(i => i.source === 'claude') || auto.length === 0
+        ? x.items
+        : [...auto, ...x.items.filter(i => i.source === 'me')],
   }))
 }
 
@@ -274,6 +313,58 @@ function bar(done: number, total: number, width = 10) {
   return { full: '━'.repeat(full), empty: '━'.repeat(width - full) }
 }
 
+type Vim = {
+  focus?: string
+  open?: string
+  toggle?: { sid: string; id: string }
+  remove?: { sid: string; id: string }
+}
+
+// What a key does in the pane, given the focused element and the ring of row
+// elements as drawn (sessions `sel:<id>`, todos `t:<sid>:<id>`, the field
+// `add:<sid>`). undefined lets the key through.
+export function vimKey(
+  e: { key: string; ctrl?: true },
+  focused: string,
+  ring: string[],
+  picked: string,
+): Vim | undefined {
+  if (focused.startsWith('add:') && !e.ctrl) return undefined
+  const at = ring.indexOf(focused)
+  const sessionRows = ring.filter(k => k.startsWith('sel:'))
+  const todoRows = ring.filter(k => !k.startsWith('sel:'))
+  const inSessions = focused.startsWith('sel:')
+  if (e.ctrl) {
+    if (e.key === 'j') return { focus: todoRows[0] }
+    if (e.key === 'k') return { focus: ring.includes(`sel:${picked}`) ? `sel:${picked}` : sessionRows[0] }
+    return undefined
+  }
+  const item = focused.match(/^t:([^:]+):(.+)$/)
+  const target = item ? { sid: item[1]!, id: item[2]! } : undefined
+  switch (e.key) {
+    case 'j':
+      return { focus: ring[Math.min(ring.length - 1, at + 1)] }
+    case 'k':
+      return { focus: ring[Math.max(0, at - 1)] }
+    case 'g':
+      return { focus: (inSessions ? sessionRows : todoRows)[0] }
+    case 'G':
+      return { focus: (inSessions ? sessionRows : todoRows).at(-1) }
+    case 'i':
+    case 'a':
+    case 'o':
+      return { focus: ring.at(-1) }
+    case 'l':
+      return inSessions ? { open: focused.slice(4) } : {}
+    case 'x':
+    case 'space':
+      return target ? { toggle: target } : {}
+    case 'd':
+      return target ? { remove: target, focus: ring[at + 1] } : {}
+  }
+  return undefined
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -345,7 +436,7 @@ export const register: Register = on => {
       const status: Status =
         e.reason === 'answer' ? 'idle' : e.reason === 'aborted' ? 'interrupted' : 'error'
       await setStatus($, status, e.reason === 'refusal' ? 'refused' : undefined)
-      if (e.reason === 'answer') void retitle($).catch(() => undefined)
+      if (e.reason === 'answer') void summarize($, e.answer ?? '').catch(() => undefined)
     } else {
       const status: Agent['status'] =
         e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'interrupted' : 'failed'
@@ -358,22 +449,21 @@ export const register: Register = on => {
 
   // Only a dialog actually put to the person counts. A tool.check 'ask' does
   // not: in auto mode the classifier settles most asks with nobody asked.
-  on('classic.PermissionRequest', async ($, e, next) => {
-    if (e.tool_name !== 'AskUserQuestion') {
+  // Read from the permission_prompt notification, not classic.PermissionRequest:
+  // Team and Enterprise accounts seat Claude Code's cc-plugin-sec-default first,
+  // and it skips a mod's PermissionRequest and PermissionDenied hooks.
+  // ponytail: the status stays "needs permission" until the tool's tool.call
+  // returns (run or denied); no event marks the dialog's answer.
+  on('classic.Notification', async ($, e, next) => {
+    if (e.notification_type === 'permission_prompt') {
+      const tool = e.message.match(/permission to use (.+?)\.?$/)?.[1] ?? 'permission'
       const who = e.agent_id
         ? (await load($, me))?.agents.find(a => a.id === e.agent_id)?.label
         : undefined
-      const detail = who ? `${e.tool_name} · ${who}` : e.tool_name
+      const detail = who ? `${tool} · ${who}` : tool
       asking.set(e.agent_id ?? '', detail)
       await setStatus($, 'permission', detail)
     }
-    return next(e)
-  }).catch(($, e, next) => next(e))
-
-  // ponytail: an approved tool shows "needs permission" until it ends, as no
-  // event marks the dialog's answer. Hook one if the engine adds it.
-  on('classic.PermissionDenied', async ($, e, next) => {
-    await settle($, e.agent_id ?? '')
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -476,14 +566,60 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => next(e)) // fail open: the hub never blocks a tool
 
+  on('ui.message', { requestId: PANE, element: 'divider' }, async ($, e) => {
+    const dy = typeof e.data === 'number' ? Math.round(e.data) : 0
+    if (dy) {
+      await update($, split, n => Math.max(4, (n || Math.floor(paneRows * 0.55)) + dy))
+    }
+    return {}
+  })
+
+  on('ui.focus', { component: 'Pane', requestId: PANE }, ($, e, next) => {
+    focused = e.element ?? ''
+    return next(e)
+  })
+
+  // Ctrl+L at the prompt moves the keyboard into the pane (the surface allows
+  // it only over an empty composer). Escape hands it back.
+  on('ui.key', { component: 'Prompt', key: 'l' }, async ($, e, next) => {
+    if (!e.ctrl) return next(e)
+    const r = await $.ui.open({ id: PANE, title: 'Sessions', columns: 52, focus: true })
+    return r.isPlaced ? {} : next(e)
+  })
+
+  // Vim keys while the pane holds the keyboard. The add field keeps its letters.
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const picked = (await read($, selected)) || me
+    const v = vimKey(e, focused, ring, picked)
+    if (!v) return next(e)
+    if (v.focus) await $.ui.focus({ requestId: PANE, key: v.focus })
+    if (v.open) {
+      const s = (await read($, sessions)).find(x => x.id === v.open)
+      if (s) {
+        await update($, selected, () => s.id)
+        if (s.id !== me) await jumpTo($, s.jump)
+      }
+    }
+    if (v.toggle || v.remove) {
+      const { sid, id } = v.toggle ?? v.remove!
+      await setItems($, sid, list =>
+        v.remove ? list.filter(i => i.id !== id) : list.map(i => (i.id === id ? { ...i, done: !i.done } : i)),
+      )
+    }
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box, Text, Button, Input } = els
     const list = await read($, sessions)
     const picked = (await read($, selected)) || me
     const current = list.find(s => s.id === picked) ?? list.find(s => s.id === me)
     const now = Date.now()
     const rows = e.props.scroll?.bodyRows ?? 30
-    const topRows = Math.max(8, Math.floor(rows * 0.55))
+    paneRows = rows
+    const wanted = (await read($, split)) || Math.floor(rows * 0.55)
+    const topRows = Math.min(Math.max(4, wanted), Math.max(4, rows - 6))
 
     // One click on a session selects it (its todos show below) and jumps to its tab.
     const openSession = async (s: Session) => {
@@ -497,6 +633,7 @@ export const register: Register = on => {
 
     const sessionsPanel = (
       <Box
+        key="sessions"
         flexDirection="column"
         borderStyle="round"
         borderColor="claude"
@@ -601,6 +738,11 @@ export const register: Register = on => {
     const openTasks = new Set(items.filter(i => !i.done).map(i => i.id))
     const progress = bar(done, items.length)
     const sid = current?.id ?? me
+    ring = [
+      ...list.map(s => `sel:${s.id}`),
+      ...items.map(i => `t:${sid}:${i.id}`),
+      `add:${sid}`,
+    ]
 
     const todoPanel = (
       <Box
@@ -634,7 +776,7 @@ export const register: Register = on => {
           </Text>
         )}
         <Box flexDirection="column" marginTop={1}>
-          {items.length === 0 && <Text dimColor>Nothing yet. Claude's todos show here.</Text>}
+          {items.length === 0 && <Text dimColor>Nothing yet. Tasks show here after the first answer.</Text>}
           {items.map(item => {
             const blockers = (item.blockedBy ?? []).filter(b => openTasks.has(`t:${b}`))
             return (
@@ -657,6 +799,7 @@ export const register: Register = on => {
                   {item.text}
                 </Text>
                 {item.source === 'me' ? <Text color="suggestion"> · you</Text> : ''}
+                {item.source === 'auto' ? <Text dimColor> · haiku</Text> : ''}
                 {item.owner ? <Text color="suggestion"> · @{item.owner}</Text> : ''}
               </Button>
               <Button
@@ -707,6 +850,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" height={rows}>
         {sessionsPanel}
+        {'Client' in els && <els.Client key="divider" module="./divider.tsx" height={1} />}
         {todoPanel}
       </Box>
     )

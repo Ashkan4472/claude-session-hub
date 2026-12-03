@@ -1,4 +1,7 @@
 import { expect, test } from 'claude-code/testing'
+import { vimKey } from '../hooks/register'
+
+const tick = () => new Promise(r => (globalThis as any).setTimeout(r, 20))
 
 const PANE = {
   plugin: 'session-hub',
@@ -41,7 +44,7 @@ function harness($: any, on: any) {
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
-  on('classic.PermissionRequest', () => ({}))
+  on('classic.Notification', () => ({}))
   return () => JSON.parse(files.get('/home/u/.claude/session-hub/s1.json')!)
 }
 
@@ -56,8 +59,11 @@ test('permission only when a dialog is raised; agents and workflows tracked', as
   await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(record().status).toBe('working')
 
-  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: {} })
+  await $.classic.Notification({ notification_type: 'idle_prompt', message: 'Claude is waiting for your input' } as any)
+  expect(record().status).toBe('working')
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' } as any)
   expect(record().status).toBe('permission')
+  expect(record().detail).toBe('Bash')
   await $.tool.call({ tool: 'Read', file_path: '/x' })
   expect(record().status).toBe('working')
 
@@ -141,5 +147,60 @@ test('status and Claude todos reach the shared record and the pane', async ($, o
   expect(await ui.find({ type: 'Text', text: /1\/2/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Adding tests…/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /1 in progress/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('without a Claude list, Haiku fills and ticks the checklist', async ($, on) => {
+  const record = harness($, on)
+  const asks: any[] = []
+  let reply = 'Refund endpoint\n[ ] add refund endpoint\n[ ] write tests'
+  on('model.complete', ((_: unknown, e: any) => {
+    asks.push(e)
+    return { value: { isAnswered: true, text: reply } }
+  }) as any)
+
+  await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'add the refund endpoint with tests', turnId: 't1' })
+  await $.turn.complete({ answer: 'Planned it.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+  await tick()
+  expect(asks[0]).toMatchObject({ model: 'haiku', effort: 'low' })
+  expect(record().title).toBe('Refund endpoint')
+  expect(record().items.map((i: any) => [i.text, i.done, i.source])).toEqual([
+    ['add refund endpoint', false, 'auto'],
+    ['write tests', false, 'auto'],
+  ])
+
+  // No new prompt, but open tasks: checked again against the answer.
+  reply = 'Refund endpoint\n[x] add refund endpoint\n[ ] write tests'
+  await $.turn.complete({ answer: 'Endpoint added.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as any)
+  await tick()
+  expect(asks[1].prompt).toContain('[ ] add refund endpoint')
+  expect(asks[1].prompt).toContain('Endpoint added.')
+  expect(record().items[0].done).toBe(true)
+})
+
+test('vim keys map to moves and edits; the divider drags the split', async ($, on) => {
+  const ring = ['sel:s1', 'sel:s2', 't:s1:w:one', 't:s1:w:two', 'add:s1']
+  expect(vimKey({ key: 'j' }, 'sel:s2', ring, 's1')).toEqual({ focus: 't:s1:w:one' })
+  expect(vimKey({ key: 'k' }, 'sel:s1', ring, 's1')).toEqual({ focus: 'sel:s1' })
+  expect(vimKey({ key: 'j', ctrl: true }, 'sel:s2', ring, 's1')).toEqual({ focus: 't:s1:w:one' })
+  expect(vimKey({ key: 'k', ctrl: true }, 'add:s1', ring, 's2')).toEqual({ focus: 'sel:s2' })
+  expect(vimKey({ key: 'G' }, 'sel:s1', ring, 's1')).toEqual({ focus: 'sel:s2' })
+  expect(vimKey({ key: 'G' }, 't:s1:w:one', ring, 's1')).toEqual({ focus: 'add:s1' })
+  expect(vimKey({ key: 'x' }, 't:s1:w:one', ring, 's1')).toEqual({ toggle: { sid: 's1', id: 'w:one' } })
+  expect(vimKey({ key: 'l' }, 'sel:s2', ring, 's1')).toEqual({ open: 's2' })
+  expect(vimKey({ key: 'j' }, 'add:s1', ring, 's1')).toBeUndefined() // typing in the field
+  expect(vimKey({ key: 'q' }, 'sel:s1', ring, 's1')).toBeUndefined()
+
+  harness($, on)
+  await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const top = async () => ((await ui.find({ key: 'sessions' } as any)) as any)?.props?.height
+  expect(await top()).toBe(16)
+  await ui.pointer({ in: 'divider', type: 'down', x: 3, y: 0, button: 'left' } as any)
+  await ui.pointer({ in: 'divider', type: 'move', x: 3, y: -4, button: 'left' } as any)
+  await ui.pointer({ in: 'divider', type: 'up', x: 3, y: -4, button: 'left' } as any)
+  await tick()
+  expect(await top()).toBe(12)
   await ui.unmount()
 })

@@ -12,7 +12,8 @@ export type Item = {
   text: string
   done: boolean
   active?: boolean
-  source: 'claude' | 'me'
+  /** claude: its TodoWrite / Task lists; auto: Haiku's checklist when Claude keeps none; me: typed in the pane. */
+  source: 'claude' | 'auto' | 'me'
   /** The task's longer description (TaskCreate / TaskUpdate). */
   note?: string
   /** What Claude shows while the item is in progress ("Adding tests"). */
@@ -73,6 +74,8 @@ declare module 'claude-code' {
       sessions: Shaped<Session[]>
       /** The session whose checklist the lower half shows; '' means this one. */
       selected: Shaped<string>
+      /** Rows of the sessions panel, as the divider was dragged; 0 is the default share. */
+      split: Shaped<number>
     }
   }
 }
