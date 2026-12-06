@@ -248,6 +248,25 @@ test('ticked items a new list replaces are kept as done earlier and shown', asyn
   await ui.unmount()
 })
 
+test('ticked todos fold under an "N done" row', async ($, on) => {
+  harness($, on)
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'write handler', status: 'completed', activeForm: 'Writing' },
+      { content: 'deploy', status: 'pending', activeForm: 'Deploying' },
+    ],
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /1 done$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'write handler' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'deploy' })).toBeDefined()
+  await ui.unmount()
+})
+
 for (const [checklist, calls] of [['off', 0], ['claude', 1]] as const) {
   test(`checklist setting "${checklist}"`, { options: { checklist } }, async ($, on) => {
     const record = harness($, on)
@@ -280,6 +299,7 @@ test('vim keys map to moves and edits; the divider drags the split', async ($, o
   expect(vimKey({ key: 'l' }, 'sel:s2', ring, 's1')).toEqual({ open: 's2' })
   expect(vimKey({ key: 'j' }, 'add:s1', ring, 's1')).toBeUndefined() // typing in the field
   expect(vimKey({ key: 'q' }, 'sel:s1', ring, 's1')).toBeUndefined()
+  expect(vimKey({ key: 'l' }, 'd:s1', ring, 's1')).toEqual({ done: true })
 
   harness($, on)
   await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })

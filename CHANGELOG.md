@@ -4,6 +4,11 @@ All notable changes to session-hub. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
+### Added
+- **Collapsible done list**: ticked todos of the current list fold under a `▸ N done` row below the open ones, collapsed by default. Click it (or `l` / `x` / `space` on it) to show or hide them; inside, `x` unticks and `d` removes as before.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

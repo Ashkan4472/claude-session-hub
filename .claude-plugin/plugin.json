@@ -1,6 +1,6 @@
 {
   "name": "session-hub",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A docked pane listing every running Claude Code session with its live status, plus the selected session's todo checklist; click to jump to its terminal tab.",
   "author": {
     "name": "Ashkan Tofangdar",

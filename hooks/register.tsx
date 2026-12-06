@@ -24,6 +24,10 @@ const split = atom({ plugin: 'session-hub', key: 'split' } as const, 0, { shape:
 const showEarlier = atom({ plugin: 'session-hub', key: 'showEarlier' } as const, false, {
   shape: 'show-earlier-1',
 })
+// Ticked todos of the current list fold under one row; closed by default.
+const showDone = atom({ plugin: 'session-hub', key: 'showDone' } as const, false, {
+  shape: 'show-done-1',
+})
 
 // Vim keys in the pane move along the main element of each row, in the order
 // last drawn; `focused` follows the ring.
@@ -285,11 +289,12 @@ type Vim = {
   toggle?: { sid: string; id: string }
   remove?: { sid: string; id: string }
   earlier?: true
+  done?: true
 }
 
 // What a key does in the pane, given the focused element and the ring of row
-// elements as drawn (sessions `sel:<id>`, todos `t:<sid>:<id>`, the earlier
-// toggle `e:<sid>`, the field `add:<sid>`). undefined lets the key through.
+// elements as drawn (sessions `sel:<id>`, todos `t:<sid>:<id>`, the done
+// toggle `d:<sid>`, the earlier toggle `e:<sid>`, the field `add:<sid>`). undefined lets the key through.
 export function vimKey(
   e: { key: string; ctrl?: true },
   focused: string,
@@ -308,6 +313,7 @@ export function vimKey(
   }
   const item = focused.match(/^t:([^:]+):(.+)$/)
   const target = item ? { sid: item[1]!, id: item[2]! } : undefined
+  const fold = focused.startsWith('e:') ? { earlier: true as const } : focused.startsWith('d:') ? { done: true as const } : {}
   switch (e.key) {
     case 'j':
       return { focus: ring[Math.min(ring.length - 1, at + 1)] }
@@ -322,10 +328,10 @@ export function vimKey(
     case 'o':
       return { focus: ring.at(-1) }
     case 'l':
-      return inSessions ? { open: focused.slice(4) } : focused.startsWith('e:') ? { earlier: true } : {}
+      return inSessions ? { open: focused.slice(4) } : fold
     case 'x':
     case 'space':
-      return target ? { toggle: target } : focused.startsWith('e:') ? { earlier: true } : {}
+      return target ? { toggle: target } : fold
     case 'd':
       return target ? { remove: target, focus: ring[at + 1] } : {}
   }
@@ -583,6 +589,7 @@ export const register: Register = (on, options) => {
       }
     }
     if (v.earlier) await update($, showEarlier, x => !x)
+    if (v.done) await update($, showDone, x => !x)
     if (v.toggle || v.remove) {
       const { sid, id } = v.toggle ?? v.remove!
       await setItems($, sid, list =>
@@ -723,12 +730,68 @@ export const register: Register = (on, options) => {
     const sid = current?.id ?? me
     const earlier = current?.earlier ?? []
     const seeEarlier = await read($, showEarlier)
+    const seeDone = await read($, showDone)
+    const openItems = items.filter(i => !i.done)
+    const doneItems = items.filter(i => i.done)
     ring = [
       ...list.map(s => `sel:${s.id}`),
-      ...items.map(i => `t:${sid}:${i.id}`),
+      ...openItems.map(i => `t:${sid}:${i.id}`),
+      ...(doneItems.length ? [`d:${sid}`] : []),
+      ...(seeDone ? doneItems.map(i => `t:${sid}:${i.id}`) : []),
       ...(earlier.length ? [`e:${sid}`] : []),
       `add:${sid}`,
     ]
+
+    const row = (item: Item) => {
+      const blockers = (item.blockedBy ?? []).filter(b => openTasks.has(`t:${b}`))
+      return (
+      <Box key={`i:${sid}:${item.id}`} flexDirection="column">
+      <Box justifyContent="space-between">
+        <Button
+          key={`t:${sid}:${item.id}`}
+          plain
+          onPress={() =>
+            setItems($, sid, list =>
+              list.map(i => (i.id === item.id ? { ...i, done: !i.done } : i)),
+            )
+          }
+        >
+          <Text color={item.done ? 'success' : item.active ? 'warning' : 'inactive'}>
+            {item.done ? '[✓] ' : item.active ? '[•] ' : '[ ] '}
+          </Text>
+          {item.id.startsWith('t:') ? <Text dimColor>#{item.id.slice(2)} </Text> : ''}
+          <Text dimColor={item.done} strikethrough={item.done} bold={item.active}>
+            {item.text}
+          </Text>
+          {item.source === 'me' ? <Text color="suggestion"> · you</Text> : ''}
+          {item.source === 'auto' ? <Text dimColor> · haiku</Text> : ''}
+          {item.owner ? <Text color="suggestion"> · @{item.owner}</Text> : ''}
+        </Button>
+        <Button
+          key={`x:${sid}:${item.id}`}
+          plain
+          onPress={() => setItems($, sid, list => list.filter(i => i.id !== item.id))}
+        >
+          <Text dimColor>✕</Text>
+        </Button>
+      </Box>
+      {item.active && !item.done && item.activeForm && (
+        <Text color="warning">{'    '}↳ {item.activeForm}…</Text>
+      )}
+      {item.note && !item.done && (
+        <Text dimColor>
+          {'    '}
+          {item.note.length > 160 ? `${item.note.slice(0, 159)}…` : item.note}
+        </Text>
+      )}
+      {blockers.length > 0 && !item.done && (
+        <Text color="error">
+          {'    '}blocked by {blockers.map(b => `#${b}`).join(', ')}
+        </Text>
+      )}
+      </Box>
+      )
+    }
 
     const todoPanel = (
       <Box
@@ -763,57 +826,18 @@ export const register: Register = (on, options) => {
         )}
         <Box flexDirection="column" marginTop={1}>
           {items.length === 0 && <Text dimColor>Nothing yet. Tasks show here after the first answer.</Text>}
-          {items.map(item => {
-            const blockers = (item.blockedBy ?? []).filter(b => openTasks.has(`t:${b}`))
-            return (
-            <Box key={`i:${sid}:${item.id}`} flexDirection="column">
-            <Box justifyContent="space-between">
-              <Button
-                key={`t:${sid}:${item.id}`}
-                plain
-                onPress={() =>
-                  setItems($, sid, list =>
-                    list.map(i => (i.id === item.id ? { ...i, done: !i.done } : i)),
-                  )
-                }
-              >
-                <Text color={item.done ? 'success' : item.active ? 'warning' : 'inactive'}>
-                  {item.done ? '[✓] ' : item.active ? '[•] ' : '[ ] '}
-                </Text>
-                {item.id.startsWith('t:') ? <Text dimColor>#{item.id.slice(2)} </Text> : ''}
-                <Text dimColor={item.done} strikethrough={item.done} bold={item.active}>
-                  {item.text}
-                </Text>
-                {item.source === 'me' ? <Text color="suggestion"> · you</Text> : ''}
-                {item.source === 'auto' ? <Text dimColor> · haiku</Text> : ''}
-                {item.owner ? <Text color="suggestion"> · @{item.owner}</Text> : ''}
-              </Button>
-              <Button
-                key={`x:${sid}:${item.id}`}
-                plain
-                onPress={() => setItems($, sid, list => list.filter(i => i.id !== item.id))}
-              >
-                <Text dimColor>✕</Text>
-              </Button>
-            </Box>
-            {item.active && !item.done && item.activeForm && (
-              <Text color="warning">{'    '}↳ {item.activeForm}…</Text>
-            )}
-            {item.note && !item.done && (
-              <Text dimColor>
-                {'    '}
-                {item.note.length > 160 ? `${item.note.slice(0, 159)}…` : item.note}
-              </Text>
-            )}
-            {blockers.length > 0 && !item.done && (
-              <Text color="error">
-                {'    '}blocked by {blockers.map(b => `#${b}`).join(', ')}
-              </Text>
-            )}
-            </Box>
-            )
-          })}
+          {openItems.map(item => row(item))}
         </Box>
+        {doneItems.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Button key={`d:${sid}`} plain onPress={() => update($, showDone, x => !x)}>
+              <Text dimColor>
+                {seeDone ? '▾' : '▸'} {doneItems.length} done
+              </Text>
+            </Button>
+            {seeDone && doneItems.map(item => row(item))}
+          </Box>
+        )}
         {earlier.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Button key={`e:${sid}`} plain onPress={() => update($, showEarlier, x => !x)}>

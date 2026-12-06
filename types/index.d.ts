@@ -82,6 +82,7 @@ declare module 'claude-code' {
       split: Shaped<number>
       /** Whether the Todo panel lists the items ticked earlier. */
       showEarlier: Shaped<boolean>
+      showDone: Shaped<boolean>
     }
   }
 }
