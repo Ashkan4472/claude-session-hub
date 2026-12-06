@@ -1,7 +1,24 @@
 {
   "name": "session-hub",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A docked pane listing every running Claude Code session with its live status, plus the selected session's todo checklist; click to jump to its terminal tab.",
+  "author": {
+    "name": "Ashkan Tofangdar",
+    "url": "https://github.com/Ashkan4472"
+  },
   "types": "./types/index.d.ts",
-  "license": "MIT"
+  "license": "MIT",
+  "userConfig": {
+    "checklist": {
+      "type": "string",
+      "title": "Todo checklist",
+      "description": "haiku: Haiku names the session, writes and ticks a checklist when Claude keeps none, and ticks your own items (one small call per answered turn). claude: only Claude's own todo and task lists and your items, ticked by hand; Haiku only names the session (a call of at most 24 tokens per new prompt). off: no Haiku calls at all; the first prompt is the title.",
+      "default": "haiku",
+      "options": [
+        "haiku",
+        "claude",
+        "off"
+      ]
+    }
+  }
 }

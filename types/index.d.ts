@@ -57,6 +57,8 @@ export type Session = {
   title?: string
   /** The last few prompts the person typed, newest last; the title is made from them. */
   prompts: string[]
+  /** How many prompts the person has typed in all (prompts keeps only the last few). */
+  asked?: number
   /** How many prompts the current title was made from. */
   titledAt: number
   status: Status
@@ -65,6 +67,8 @@ export type Session = {
   seenAt: number
   jump: Jump
   items: Item[]
+  /** Ticked items a newer list replaced, newest first, so they can still be looked at. */
+  earlier?: Item[]
   agents: Agent[]
 }
 
@@ -76,6 +80,8 @@ declare module 'claude-code' {
       selected: Shaped<string>
       /** Rows of the sessions panel, as the divider was dragged; 0 is the default share. */
       split: Shaped<number>
+      /** Whether the Todo panel lists the items ticked earlier. */
+      showEarlier: Shaped<boolean>
     }
   }
 }

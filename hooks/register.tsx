@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Agent, Item, Jump, Session, Status } from '../types'
+import { actionLine, asMode, KEEP_ACTIONS, promptLine, retire, todoAsk, todoApply, type Mode } from './todos'
 
 const PANE = 'session-hub'
 const POLL_MS = 2000
@@ -20,6 +21,9 @@ const selected = atom({ plugin: 'session-hub', key: 'selected' } as const, '', {
 })
 // Rows of the sessions panel; 0 means the default share. Set by dragging the divider.
 const split = atom({ plugin: 'session-hub', key: 'split' } as const, 0, { shape: 'split-1' })
+const showEarlier = atom({ plugin: 'session-hub', key: 'showEarlier' } as const, false, {
+  shape: 'show-earlier-1',
+})
 
 // Vim keys in the pane move along the main element of each row, in the order
 // last drawn; `focused` follows the ring.
@@ -32,6 +36,10 @@ let dir = ''
 let me = ''
 // Workflow names by the Workflow call's id; its agents' spawns carry that id.
 const workflowNames = new Map<string, string>()
+// What the main loop changed this turn (edits, commands), for the checklist call.
+let actions: string[] = []
+// The `checklist` setting (plugin.json userConfig), kept current by config.set.
+let mode: Mode = 'haiku'
 // Permission dialogs open now, by loop ('' is the main loop, else the agent id).
 // While any is open the status stays "needs permission"; what would have been
 // shown meanwhile waits in beforeAsk.
@@ -126,55 +134,13 @@ async function refresh($: Engine) {
 }
 
 // After each answered turn one small Haiku call (low effort, short reply)
-// renames the session and, when Claude keeps no todo list of its own, fills
-// and ticks a short checklist from the prompts and the end of the answer.
-const TODO_RULES = `You keep a dashboard entry for a coding session. Reply in plain lines, nothing else:
-line 1: a title of 2 to 6 words for what the session works on now, no quotes, no period.
-then up to 6 lines, one per task the person asked for: "[x] task" if the last answer shows it done, "[ ] task" if not. Keep the wording of existing tasks, tick them when done, add new ones from new requests, drop none.`
-
+// renames the session and keeps the checklist; see todos.ts.
 async function summarize($: Engine, answer: string) {
   const s = await load($, me)
-  if (!s || s.prompts.length === 0) return
-  const own = s.items.some(i => i.source === 'claude')
-  if (own && s.titledAt === s.prompts.length) return
-  const tasks = s.items.filter(i => i.source === 'auto')
-  if (!own && s.titledAt === s.prompts.length && !tasks.some(i => !i.done)) return
-  const list = (own ? s.items.filter(i => !i.done) : tasks)
-    .map(i => `${i.done ? '[x]' : '[ ]'} ${i.text}`)
-    .join('\n')
-  const r = await $.model.complete({
-    model: 'haiku',
-    effort: 'low',
-    maxTokens: own ? 24 : 160,
-    system: own
-      ? 'You name coding sessions for a dashboard. Reply with only a title of 2 to 6 words, no quotes, no trailing period, describing what the session is working on now.'
-      : TODO_RULES,
-    prompt: [
-      `Requests, oldest first:\n${s.prompts.map(p => `- ${p}`).join('\n')}`,
-      list && `${own ? 'Open tasks' : 'Tasks so far'}:\n${list}`,
-      !own && answer && `End of the last answer:\n${answer.slice(-600)}`,
-    ]
-      .filter(Boolean)
-      .join('\n\n'),
-  })
-  if (!r.isAnswered) return
-  const [first = '', ...rest] = r.text.trim().split('\n')
-  const title = first.trim().replace(/^["']|["'.]$/g, '')
-  const auto: Item[] = rest
-    .map(l => l.trim().match(/^\[( |x|X)\]\s*(.+)$/))
-    .filter((m): m is RegExpMatchArray => !!m)
-    .slice(0, 6)
-    .map(m => ({ id: `h:${m[2]}`, text: m[2]!.slice(0, 120), done: m[1] !== ' ', source: 'auto' }))
-  await patch($, me, x => ({
-    ...x,
-    title: title ? title.slice(0, 60) : x.title,
-    titledAt: s.prompts.length,
-    // Claude's own list wins; a list it wrote meanwhile stays.
-    items:
-      own || x.items.some(i => i.source === 'claude') || auto.length === 0
-        ? x.items
-        : [...auto, ...x.items.filter(i => i.source === 'me')],
-  }))
+  const ask = s && todoAsk(s, answer, actions, mode)
+  if (!s || !ask) return
+  const r = await $.model.complete({ model: 'haiku', effort: 'low', ...ask })
+  if (r.isAnswered) await patch($, me, x => todoApply(s, x, r.text, mode))
 }
 
 async function configDir($: Engine) {
@@ -318,11 +284,12 @@ type Vim = {
   open?: string
   toggle?: { sid: string; id: string }
   remove?: { sid: string; id: string }
+  earlier?: true
 }
 
 // What a key does in the pane, given the focused element and the ring of row
-// elements as drawn (sessions `sel:<id>`, todos `t:<sid>:<id>`, the field
-// `add:<sid>`). undefined lets the key through.
+// elements as drawn (sessions `sel:<id>`, todos `t:<sid>:<id>`, the earlier
+// toggle `e:<sid>`, the field `add:<sid>`). undefined lets the key through.
 export function vimKey(
   e: { key: string; ctrl?: true },
   focused: string,
@@ -355,17 +322,24 @@ export function vimKey(
     case 'o':
       return { focus: ring.at(-1) }
     case 'l':
-      return inSessions ? { open: focused.slice(4) } : {}
+      return inSessions ? { open: focused.slice(4) } : focused.startsWith('e:') ? { earlier: true } : {}
     case 'x':
     case 'space':
-      return target ? { toggle: target } : {}
+      return target ? { toggle: target } : focused.startsWith('e:') ? { earlier: true } : {}
     case 'd':
       return target ? { remove: target, focus: ring[at + 1] } : {}
   }
   return undefined
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  mode = asMode(options.checklist)
+  on('config.set', { key: 'session-hub.checklist' }, async ($, e, next) => {
+    const r = await next(e)
+    if (r.deny === undefined) mode = asMode(r.value)
+    return r
+  }).catch(($, e, next) => next(e))
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     dir = `${await configDir($)}/session-hub`
@@ -377,6 +351,7 @@ export const register: Register = on => {
       cwd: await $.session.cwd(),
       title: old?.title,
       prompts: old?.prompts ?? [],
+      asked: old?.asked,
       titledAt: old?.titledAt ?? 0,
       status: old?.status ?? 'starting',
       detail: old?.detail,
@@ -384,6 +359,7 @@ export const register: Register = on => {
       seenAt: now,
       jump: await whereAmI($),
       items: old?.items ?? [],
+      earlier: old?.earlier,
       agents: old?.agents ?? [],
     }
     await $.fs.write(file(me), JSON.stringify(record))
@@ -411,12 +387,13 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {
-      // Notifications and other machine turns start with a tag: not the person's words.
-      const line = e.text.trim().split('\n')[0] ?? ''
-      const typed = line && !line.startsWith('<') ? line.slice(0, 200) : undefined
+      actions = []
+      const typed = promptLine(e.text)
       await patch($, me, s => ({
         ...s,
         prompts: typed ? [...s.prompts, typed].slice(-KEEP_PROMPTS) : s.prompts,
+        // Counts every prompt; prompts itself stops growing at KEEP_PROMPTS.
+        asked: (s.asked ?? s.prompts.length) + (typed ? 1 : 0),
         title: s.title && !s.title.startsWith('<') ? s.title : typed?.slice(0, 60),
         status: 'working',
         detail: undefined,
@@ -476,6 +453,8 @@ export const register: Register = on => {
       await setAgent($, e.agentId, a => ({ ...a, tool, steps: a.steps + 1 }))
     }
     const ran = await next(e)
+    const line = !e.agentId && ran.deny === undefined && !ran.isError ? actionLine(e) : undefined
+    if (line) actions = [...actions, line].slice(-KEEP_ACTIONS)
     // The permission check runs inside next: by now any dialog was answered.
     await settle($, e.agentId ?? '')
     if (!e.agentId || isAsk) await setStatus($, 'working', isAsk ? undefined : e.tool)
@@ -516,7 +495,10 @@ export const register: Register = on => {
         activeForm: t.activeForm,
         source: 'claude',
       }))
-      await setItems($, me, items => [...claude, ...items.filter(i => i.source === 'me')])
+      await patch($, me, s => {
+        const items = [...claude, ...s.items.filter(i => i.source === 'me')]
+        return { ...s, items, earlier: retire(s.items, items, s.earlier) }
+      })
     }
     return ran
   }).catch(($, e, next) => next(e)) // fail open: the hub never blocks a tool
@@ -577,7 +559,7 @@ export const register: Register = on => {
   on('ui.focus', { component: 'Pane', requestId: PANE }, ($, e, next) => {
     focused = e.element ?? ''
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   // Ctrl+L at the prompt moves the keyboard into the pane (the surface allows
   // it only over an empty composer). Escape hands it back.
@@ -600,6 +582,7 @@ export const register: Register = on => {
         if (s.id !== me) await jumpTo($, s.jump)
       }
     }
+    if (v.earlier) await update($, showEarlier, x => !x)
     if (v.toggle || v.remove) {
       const { sid, id } = v.toggle ?? v.remove!
       await setItems($, sid, list =>
@@ -738,9 +721,12 @@ export const register: Register = on => {
     const openTasks = new Set(items.filter(i => !i.done).map(i => i.id))
     const progress = bar(done, items.length)
     const sid = current?.id ?? me
+    const earlier = current?.earlier ?? []
+    const seeEarlier = await read($, showEarlier)
     ring = [
       ...list.map(s => `sel:${s.id}`),
       ...items.map(i => `t:${sid}:${i.id}`),
+      ...(earlier.length ? [`e:${sid}`] : []),
       `add:${sid}`,
     ]
 
@@ -828,6 +814,24 @@ export const register: Register = on => {
             )
           })}
         </Box>
+        {earlier.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Button key={`e:${sid}`} plain onPress={() => update($, showEarlier, x => !x)}>
+              <Text dimColor>
+                {seeEarlier ? '▾' : '▸'} {earlier.length} done earlier
+              </Text>
+            </Button>
+            {seeEarlier &&
+              earlier.map(item => (
+                <Text key={`p:${sid}:${item.id}`} dimColor>
+                  {'  '}
+                  <Text color="success">✓ </Text>
+                  <Text strikethrough>{item.text}</Text>
+                  {item.source === 'me' ? ' · you' : item.source === 'auto' ? ' · haiku' : ''}
+                </Text>
+              ))}
+          </Box>
+        )}
         <Box marginTop={1}>
           <Input
             key={`add:${sid}`}

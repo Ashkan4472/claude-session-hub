@@ -1,5 +1,13 @@
 {
   "name": "session-hub",
-  "owner": { "name": "Ashkan Tofangdar" },
-  "plugins": [{ "name": "session-hub", "source": "./" }]
+  "description": "session-hub: a docked pane listing every running Claude Code session with its live status and todo checklist.",
+  "owner": {
+    "name": "Ashkan Tofangdar"
+  },
+  "plugins": [
+    {
+      "name": "session-hub",
+      "source": "./"
+    }
+  ]
 }

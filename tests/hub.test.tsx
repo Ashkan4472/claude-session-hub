@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { vimKey } from '../hooks/register'
+import { clip, retire, todoAsk } from '../hooks/todos'
 
 const tick = () => new Promise(r => (globalThis as any).setTimeout(r, 20))
 
@@ -45,7 +46,8 @@ function harness($: any, on: any) {
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('classic.Notification', () => ({}))
-  return () => JSON.parse(files.get('/home/u/.claude/session-hub/s1.json')!)
+  const record = () => JSON.parse(files.get('/home/u/.claude/session-hub/s1.json')!)
+  return Object.assign(record, { save: (r: unknown) => files.set('/home/u/.claude/session-hub/s1.json', JSON.stringify(r)) })
 }
 
 test('permission only when a dialog is raised; agents and workflows tracked', async ($, on) => {
@@ -179,6 +181,93 @@ test('without a Claude list, Haiku fills and ticks the checklist', async ($, on)
   expect(record().items[0].done).toBe(true)
 })
 
+test('items you added are ticked when an answer shows them done', async ($, on) => {
+  const record = harness($, on)
+  const asks: any[] = []
+  on('tool.call', () => ({ result: {} }))
+  on('model.complete', ((_: unknown, e: any) => {
+    asks.push(e)
+    return { value: { isAnswered: true, text: 'Refund endpoint\n[x] bump the version\n[ ] update docs' } }
+  }) as any)
+
+  await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'add the refund endpoint', turnId: 't1' })
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'write handler', status: 'completed', activeForm: 'Writing' }] })
+  const r = record()
+  r.items.push(
+    { id: 'm:1', text: 'bump the version', done: false, source: 'me' },
+    { id: 'm:2', text: 'update docs', done: false, source: 'me' },
+  )
+  record.save(r)
+  await $.turn.complete({ answer: 'Version bumped to 0.4.1.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+  await tick()
+  expect(asks[0].prompt).toContain('[ ] bump the version')
+  expect(asks[0].prompt).toContain('Version bumped')
+  expect(record().items.map((i: any) => [i.text, i.done, i.source])).toEqual([
+    ['write handler', true, 'claude'],
+    ['bump the version', true, 'me'],
+    ['update docs', false, 'me'],
+  ])
+})
+
+test('the checklist call: past 6 prompts, with the turn actions and a long answer', async () => {
+  const base = { id: 's', cwd: '/w', status: 'idle', updatedAt: 0, seenAt: 0, jump: {}, agents: [] } as any
+  const six = ['a', 'b', 'c', 'd', 'e', 'f']
+  // A 7th prompt still asks, though prompts stays at 6.
+  expect(todoAsk({ ...base, prompts: six, asked: 7, titledAt: 6, items: [] }, 'x')).toBeDefined()
+  expect(todoAsk({ ...base, prompts: six, asked: 7, titledAt: 7, items: [] }, 'x')).toBeUndefined()
+  const long = `START ${'.'.repeat(9000)} END`
+  const ask = todoAsk(
+    { ...base, prompts: six, asked: 7, titledAt: 7, items: [{ id: 'm:1', text: 'bump it', done: false, source: 'me' }] },
+    long,
+    ['edited package.json'],
+  )!
+  expect(ask.prompt).toContain('- edited package.json')
+  expect(ask.prompt).toContain('START')
+  expect(ask.prompt).toContain('END')
+  expect(clip(long).length).toBeLessThan(4100)
+})
+
+test('ticked items a new list replaces are kept as done earlier and shown', async ($, on) => {
+  const old = [
+    { id: 'w:a', text: 'old done', done: true, source: 'claude' as const },
+    { id: 'w:b', text: 'old open', done: false, source: 'claude' as const },
+  ]
+  expect(retire(old, [{ id: 'w:c', text: 'new', done: false, source: 'claude' }]).map(i => i.text)).toEqual(['old done'])
+  // Back in the list: no longer earlier.
+  expect(retire([], [old[0]!], [old[0]!])).toEqual([])
+
+  harness($, on)
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'step one', turnId: 't1' })
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'write handler', status: 'completed', activeForm: 'Writing' }] })
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'deploy', status: 'pending', activeForm: 'Deploying' }] })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /1 done earlier/ })).toBeDefined()
+  await ui.unmount()
+})
+
+for (const [checklist, calls] of [['off', 0], ['claude', 1]] as const) {
+  test(`checklist setting "${checklist}"`, { options: { checklist } }, async ($, on) => {
+    const record = harness($, on)
+    const asks: any[] = []
+    on('model.complete', ((_: unknown, e: any) => {
+      asks.push(e)
+      return { value: { isAnswered: true, text: 'Refund work\n[ ] add refund endpoint' } }
+    }) as any)
+    await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+    await $.turn.start({ text: 'add the refund endpoint', turnId: 't1' })
+    await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+    await tick()
+    expect(asks.length).toBe(calls)
+    // No Haiku checklist in either mode; "claude" still names the session.
+    expect(record().items).toEqual([])
+    expect(record().title).toBe(checklist === 'off' ? 'add the refund endpoint' : 'Refund work')
+    if (calls) expect(asks[0].maxTokens).toBe(24)
+  })
+}
+
 test('vim keys map to moves and edits; the divider drags the split', async ($, on) => {
   const ring = ['sel:s1', 'sel:s2', 't:s1:w:one', 't:s1:w:two', 'add:s1']
   expect(vimKey({ key: 'j' }, 'sel:s2', ring, 's1')).toEqual({ focus: 't:s1:w:one' })
@@ -204,3 +293,4 @@ test('vim keys map to moves and edits; the divider drags the split', async ($, o
   expect(await top()).toBe(12)
   await ui.unmount()
 })
+
