@@ -83,6 +83,10 @@ declare module 'claude-code' {
       /** Whether the Todo panel lists the items ticked earlier. */
       showEarlier: Shaped<boolean>
       showDone: Shaped<boolean>
+      /** The Markdown reader: the project's files, the filter typed, the file open (null: the list). */
+      mdFiles: Shaped<string[]>
+      mdFilter: Shaped<string>
+      mdDoc: Shaped<{ path: string; text: string } | null>
     }
   }
 }

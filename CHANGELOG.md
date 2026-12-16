@@ -4,6 +4,12 @@ All notable changes to session-hub. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
+### Added
+- **Markdown reader**: `/markdown` opens a Reader tab in the side panel that lists the project's Markdown files, filters them as you type and draws the picked one rendered. `/markdown <path>` opens a file directly. It stays in sight while you write: `Esc` gives the keyboard to the prompt, `Ctrl+L` takes it back. The panel widens for the reader and goes back when it closes, unless you have dragged the panel to a width of your own.
+- Vim keys in the reader: motions with counts, search, visual modes, yank to the clipboard, text objects, headings, links and a few `:` commands (`:help` lists them).
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

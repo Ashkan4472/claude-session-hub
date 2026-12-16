@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { Agent, Item, Jump, Session, Status } from '../types'
+import { registerMarkdown } from './markdown'
 import { actionLine, asMode, KEEP_ACTIONS, promptLine, retire, todoAsk, todoApply, type Mode } from './todos'
 
 const PANE = 'session-hub'
@@ -340,6 +341,7 @@ export function vimKey(
 
 export const register: Register = (on, options) => {
   mode = asMode(options.checklist)
+  registerMarkdown(on)
   on('config.set', { key: 'session-hub.checklist' }, async ($, e, next) => {
     const r = await next(e)
     if (r.deny === undefined) mode = asMode(r.value)
@@ -373,6 +375,10 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'sessions',
       description: 'Open the session hub pane',
+    })
+    await $.command.register({
+      name: 'markdown',
+      description: 'Pick a Markdown file and read it in a pane (or /markdown <path>)',
     })
     $.clock.every(POLL_MS, () => void refresh($))
     $.clock.every(HEARTBEAT_MS, () => void patch($, me, s => s))

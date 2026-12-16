@@ -7,6 +7,26 @@ A Claude Code mod that keeps every running Claude Code session in view. A pane d
 
 Reopen the pane with `/sessions`.
 
+## Reading Markdown files
+
+`/markdown` opens a Reader tab in the side panel, next to Sessions, with the project's Markdown files (what git ignores is left out; outside a git repository, up to six folders deep). Type to filter by any part of the path, choose with the arrows and press `Enter`. `/markdown <path>` opens one file directly, also outside the project.
+
+The reader stays in sight while you write to Claude: `Esc` (or `i`) gives the keyboard to the prompt, `Ctrl+L` at the prompt takes it back, also with text typed. `Ctrl+L` in the reader goes on to the session hub's pane. Its frame is colored while it has the keyboard.
+
+| Key | Does |
+| --- | --- |
+| `h j k l`, `w b e`, `0 ^ $`, `f F t T ; ,` | Move, with counts (`5j`) |
+| `gg`, `G`, `12G`, `:12` | Top, bottom, line 12 of the file |
+| `d` / `u`, `Ctrl+F` / `Ctrl+B`, `Ctrl+E` / `Ctrl+Y` | Half a page, a page, a row (Claude Code keeps `Ctrl+D` for itself) |
+| `{ }`, `[[ ]]`, `H M L`, `zt zz zb` | Paragraph, heading, window |
+| `/`, `?`, `n`, `N`, `*`, `#`, `:noh` | Search (a capital letter makes it match case) |
+| `v`, `V`, `iw`, `ap`, `y` + motion, `yy` | Select and copy to the clipboard, without bullets and frames |
+| `Enter` or `gf` | Follows a link: Markdown files open here, web links in the browser |
+| `Backspace` or `Ctrl+O` | Back to the file before |
+| `-`, `r`, `:help`, `q` | File list, read again, all keys, close |
+
+The mouse wheel scrolls the file. The panel opens as wide as Claude Code allows, 45% of the window, and goes back to the Sessions width when you close the reader or switch tabs. Dragging the panel's edge turns that off: Claude Code saves the dragged width and uses it for every tab. To get it back, quit Claude Code and remove `dockColumns` under `pluginPanes` in `.claude.json`. Very long files are cut at 90,000 characters, and images are not drawn. The desktop app has no key events for mods, so there `/markdown` opens a pane to click through instead.
+
 ## Keys and mouse
 
 | Where | Key | Does |
@@ -21,7 +41,7 @@ Reopen the pane with `/sessions`.
 | Todo row | `d` | Removes it |
 | Pane | `i`, `a` or `o` | Moves to the add field (`Esc` leaves the pane) |
 
-Drag the `⋯ drag ⋯` line between the panels to give one more rows. Drag the pane's left edge to make it wider or narrower; the width you set is kept.
+Drag the `⋯ drag ⋯` line between the panels to give one more rows. Drag the pane's left edge to make it wider or narrower; the width you set is kept, for the Markdown reader too (see above).
 
 ## Install
 
