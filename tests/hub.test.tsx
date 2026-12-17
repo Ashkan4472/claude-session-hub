@@ -47,7 +47,7 @@ function harness($: any, on: any) {
   on('turn.complete', () => ({ text: '' }))
   on('classic.Notification', () => ({}))
   const record = () => JSON.parse(files.get('/home/u/.claude/session-hub/s1.json')!)
-  return Object.assign(record, { save: (r: unknown) => files.set('/home/u/.claude/session-hub/s1.json', JSON.stringify(r)) })
+  return Object.assign(record, { files, save: (r: unknown) => files.set('/home/u/.claude/session-hub/s1.json', JSON.stringify(r)) })
 }
 
 test('permission only when a dialog is raised; agents and workflows tracked', async ($, on) => {
@@ -86,6 +86,22 @@ test('permission only when a dialog is raised; agents and workflows tracked', as
     expect(await ui.find({ type: 'Text', text: /find auth/ })).toBeDefined()
     await ui.unmount()
   }
+})
+
+test('a record removed while the session was quiet comes back, but not after its end', async ($, on) => {
+  const record = harness($, on)
+  on('session.end', (_: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }))
+  await $.session.start({ cwd: '/work/shop-api', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'review it', turnId: 't1' })
+
+  record.files.clear() // another pane took it for a crashed session
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' } as any)
+  expect(record()).toMatchObject({ id: 's1', status: 'interrupted', prompts: ['review it'] })
+
+  await $.session.end({ sessionId: 's1', reason: 'other' } as any)
+  record.files.clear()
+  await $.turn.start({ text: 'late', turnId: 't2' })
+  expect(record.files.size).toBe(0)
 })
 
 test('status and Claude todos reach the shared record and the pane', async ($, on) => {

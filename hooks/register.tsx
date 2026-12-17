@@ -39,6 +39,9 @@ let paneRows = 30
 // Set at session.start; a reload runs session.start again.
 let dir = ''
 let me = ''
+// This session's record as last written. Another pane removes the file when this
+// session is quiet past STALE_MS (the Mac slept); the next write restores it.
+let mine: Session | undefined
 // Workflow names by the Workflow call's id; its agents' spawns carry that id.
 const workflowNames = new Map<string, string>()
 // What the main loop changed this turn (edits, commands), for the checklist call.
@@ -70,9 +73,11 @@ let queue: Promise<unknown> = Promise.resolve()
 function patch($: Engine, id: string, fn: (s: Session) => Session) {
   const run = queue.then(async () => {
     if (!dir) return
-    const s = await load($, id)
+    const s = (await load($, id)) ?? (id === me ? mine : undefined)
     if (!s) return
-    await $.fs.write(file(id), JSON.stringify({ ...fn(s), seenAt: Date.now() }))
+    const changed = { ...fn(s), seenAt: Date.now() }
+    if (id === me) mine = changed
+    await $.fs.write(file(id), JSON.stringify(changed))
     await refresh($)
   })
   queue = run.catch(() => undefined)
@@ -370,6 +375,7 @@ export const register: Register = (on, options) => {
       earlier: old?.earlier,
       agents: old?.agents ?? [],
     }
+    mine = record
     await $.fs.write(file(me), JSON.stringify(record))
 
     await $.command.register({
@@ -388,7 +394,12 @@ export const register: Register = (on, options) => {
   })
 
   on('session.end', async ($, e, next) => {
-    if (dir) await $.process.run(['rm', '-f', file(e.sessionId)]).catch(() => undefined)
+    // In the queue, so a write under way cannot bring the record back.
+    queue = queue.then(async () => {
+      if (e.sessionId === me) mine = undefined
+      if (dir) await $.process.run(['rm', '-f', file(e.sessionId)]).catch(() => undefined)
+    })
+    await queue
     return next(e)
   })
 

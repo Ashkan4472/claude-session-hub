@@ -55,7 +55,7 @@ The mod has to be loaded in each session you want listed.
 
 ## How it works
 
-Each session writes a small JSON record to `<config dir>/session-hub/<session id>.json`, where the config dir is `CLAUDE_CONFIG_DIR` when it is set and `~/.claude` otherwise, so sessions running under different config folders keep separate lists. Every pane reads the folder every 2 seconds. A session removes its record when it ends; a record not refreshed for 90 seconds (a crashed session) is removed by the next pane that sees it.
+Each session writes a small JSON record to `<config dir>/session-hub/<session id>.json`, where the config dir is `CLAUDE_CONFIG_DIR` when it is set and `~/.claude` otherwise, so sessions running under different config folders keep separate lists. Every pane reads the folder every 2 seconds. A session removes its record when it ends; a record not refreshed for 90 seconds (a crashed session) is removed by the next pane that sees it, and a session that was only asleep puts its record back.
 
 Titles and the Haiku checklist come from one Haiku call at low effort after an answered turn, made only when there is a new prompt, an open Haiku item or an open item of your own to check. It sends your last few prompts (6, every line of each, up to 600 characters each), the current checklist, the turn's actions (files edited or written, commands run, agents started; up to 40) and the answer (all of it up to about 4,000 characters, else its first 1,000 and last 3,000), and gets back at most 400 tokens (24 when Claude keeps its own list and only the title is asked for). That call is billed to the session's account. Until it answers, the first prompt's line is the title.
 

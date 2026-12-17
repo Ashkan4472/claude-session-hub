@@ -4,6 +4,11 @@ All notable changes to session-hub. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-17
+
+### Fixed
+- A session that was quiet for over 90 seconds (the Mac slept) no longer disappears from the list for good: it puts its record back on its next update.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added
